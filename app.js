@@ -10,14 +10,17 @@ const UNITS = window.UNITS.map((u, id) => ({
   })
 }));
 const ALL_WORDS = UNITS.flatMap(u => u.words);
-const LEVELS = { 1: "المستوى الأول: من الصفر", 2: "المستوى الثاني: الأساسيات", 3: "المستوى الثالث: الانطلاق" };
+const LEVELS = { 1: "A1: من الصفر", 2: "A2: الأساسيات", 3: "B1: الانطلاق", 4: "B2: التمكّن", 5: "C1: الإتقان" };
 const STATIONS = [
   { key: "discover", icon: "🔎", name: "الاكتشاف", note: "بطاقات الكلمات مع النطق والأمثلة" },
   { key: "listen",   icon: "🎧", name: "الاستماع", note: "اسمع ثم اختر" },
   { key: "write",    icon: "✍️", name: "الكتابة", note: "اكتب الكلمة بنفسك" },
   { key: "build",    icon: "🧩", name: "ورشة الجمل", note: "ركّب الجملة قطعة قطعة" },
   { key: "grammar",  icon: "⚙️", name: "القواعد", note: "شرح بسيط ثم تحدٍّ" },
-  { key: "story",    icon: "📖", name: "القراءة", note: "قصة قصيرة وأسئلة" }
+  { key: "story",    icon: "📖", name: "القراءة", note: "قصة قصيرة وأسئلة" },
+  { key: "speak",    icon: "🎙️", name: "اقرأ بصوتك", note: "اقرأ القصة وأنا أستمع إليك" },
+  { key: "translate",icon: "🔁", name: "الترجمة", note: "ترجم إلى الإنجليزية وأنا أصحح" },
+  { key: "drill",    icon: "🏋️", name: "التمارين", note: "تطبيقات مختلطة للترسيخ" }
 ];
 
 /* ========== 2. حفظ التقدم ========== */
@@ -93,7 +96,8 @@ function screen(html) { app.innerHTML = html; window.scrollTo(0, 0); }
 
 /* ========== 4. المدينة (الشاشة الرئيسية) ========== */
 const doneCount = u => STATIONS.filter(s => state.done[`${u.id}.${s.key}`]).length;
-const isOpen = u => state.openAll || u.id === 0 || doneCount(UNITS[u.id - 1]) >= 4;
+const previousInLevel = u => UNITS.filter(x => x.level === u.level && x.id < u.id).pop();
+const isOpen = u => state.openAll || !previousInLevel(u) || doneCount(u) > 0 || doneCount(previousInLevel(u)) >= 4;
 const learned = u => u.words.filter(w => (state.words[w.en] || {}).box > 0).length;
 
 function home() {
@@ -104,7 +108,7 @@ function home() {
     <p>أضأت <b>${lit}</b> من ${ALL_WORDS.length} كلمة.</p>
     <div class="skyline">${UNITS.map((u, i) => `<i style="height:${35 + (i * 37) % 60}%;--glow:${learned(u) / u.words.length}"></i>`).join("")}</div></section>
     <button class="btn" id="review" ${due ? "" : "disabled"}>👻 طارد الظلال (${due} كلمة للمراجعة)</button>`;
-  [1, 2, 3].forEach(lv => {
+  Object.keys(LEVELS).map(Number).filter(lv => UNITS.some(u => u.level === lv)).forEach(lv => {
     html += `<h3 class="level-title">${LEVELS[lv]}</h3><div class="city">` +
       UNITS.filter(u => u.level === lv).map(u => {
         const open = isOpen(u), on = Math.round(learned(u) / u.words.length * 16);
@@ -305,10 +309,13 @@ function start(u, key) {
   if (key === "discover") return discover(u, 0);
   if (key === "grammar") return grammar(u);
   if (key === "story") return story(u);
+  if (key === "speak") return speakStory(u);
   let tasks;
   if (key === "listen") tasks = sample(10).map(w => listenTask(w, u.words));
   if (key === "write") tasks = sample(8).map(writeTask);
   if (key === "build") tasks = sample(8).map(w => buildTask(w, u.words));
+  if (key === "translate") tasks = sample(8).map(translateTask);
+  if (key === "drill") tasks = drillTasks(u);
   session(STATIONS.find(s => s.key === key).name, tasks, back, complete(u, key));
 }
 
@@ -385,7 +392,170 @@ function review() {
   if (tasks.length) session("طارد الظلال 👻", tasks, home);
 }
 
-/* ========== 8. التشغيل ========== */
+/* ========== 8. الترجمة والتمارين والقراءة بالصوت ========== */
+const NUMBERS = ["zero","one","two","three","four","five","six","seven","eight","nine","ten"];
+const tokens = s => norm(String(s).replace(/o'clock/gi, "oclock"))
+  .replace(/\b(10|[0-9])\b/g, d => NUMBERS[d]).split(" ").filter(Boolean);
+const CONTRACTIONS = [[/\bi'm\b/g,"i am"],[/\bcan't\b/g,"cannot"],[/\bwon't\b/g,"will not"],[/n't\b/g," not"],
+  [/\b(it|he|she|that|there|what|where)'s\b/g,"$1 is"],[/'re\b/g," are"],[/'ll\b/g," will"],[/'ve\b/g," have"]];
+const expand = s => CONTRACTIONS.reduce((t, [a, b]) => t.replace(a, b), norm(s));
+
+/* أطول تسلسل مشترك: يحدد الكلمات الصحيحة بترتيبها */
+function matched(target, said) {
+  const t = Array.from({ length: target.length + 1 }, () => Array(said.length + 1).fill(0));
+  for (let i = target.length - 1; i >= 0; i--)
+    for (let j = said.length - 1; j >= 0; j--)
+      t[i][j] = target[i] === said[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  const hit = Array(target.length).fill(false);
+  for (let i = 0, j = 0; i < target.length && j < said.length;) {
+    if (target[i] === said[j]) { hit[i] = true; i++; j++; }
+    else if (t[i + 1][j] >= t[i][j + 1]) i++; else j++;
+  }
+  return hit;
+}
+const marked = (words, hit) => `<span class="en" dir="ltr">${words.map((w, i) =>
+  `<mark class="${hit[i] ? "ok" : "miss"}">${esc(w)}</mark>`).join(" ")}</span>`;
+
+function translateTask(word) {
+  return {
+    draw(stage, finish) {
+      stage.innerHTML = `<div class="card center"><p>ترجم إلى الإنجليزية:</p><h2>${esc(word.exAr)}</h2>
+        <p class="muted">كلمة مساعدة: ${en(word.en)}</p></div>
+        <form><input class="field" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="ترجمتك">
+        <button class="btn">صحّح لي</button></form>`;
+      const form = stage.querySelector("form"), input = form.querySelector("input");
+      const conclude = ok => { speak(word.ex); finish(ok, `الإجابة النموذجية: ${en(word.ex)}`); };
+      form.onsubmit = e => {
+        e.preventDefault();
+        if (!input.value.trim() || input.disabled) return;
+        input.disabled = true; form.querySelector("button").disabled = true;
+        if (expand(input.value) === expand(word.ex)) return conclude(true);
+        const target = expand(word.ex).split(" "), said = expand(input.value).split(" ");
+        const box = document.createElement("div");
+        box.className = "card";
+        box.innerHTML = `<p>قارن: الأخضر موجود في جملتك، والأحمر ناقص أو مختلف.</p>
+          <p>${marked(target, matched(target, said))}</p>
+          <button class="btn alt">ترجمتي تحمل المعنى نفسه</button><button class="btn">أخطأت، أعدها لاحقًا</button>`;
+        stage.appendChild(box);
+        const [same, wrong] = box.querySelectorAll("button");
+        const pick = ok => { same.remove(); wrong.remove(); conclude(ok); };
+        same.onclick = () => pick(true);
+        wrong.onclick = () => pick(false);
+      };
+    }
+  };
+}
+
+function gapTask(word, pool) {
+  const re = new RegExp("\\b" + word.en.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
+  if (!re.test(word.ex)) return meaningTask(word, pool);
+  return choiceTask({
+    word: word.en,
+    prompt: `<p>أكمل الفراغ</p><div class="en"><h2>${esc(word.ex.replace(re, "_____"))}</h2></div><p class="muted">${esc(word.exAr)}</p>`,
+    options: [word.en, ...others(word, "en", pool)], answer: word.en, explain: en(word.ex)
+  });
+}
+function truthTask(word, pool) {
+  const truth = Math.random() < 0.5;
+  const shown = truth ? word.ar : others(word, "ar", pool, 1)[0];
+  return choiceTask({
+    word: word.en,
+    prompt: `<p>هل هذا المعنى صحيح؟</p><div class="big">${esc(word.en)}</div><h2>${esc(shown)}</h2>`,
+    options: ["صحيح", "خطأ"], answer: truth ? "صحيح" : "خطأ",
+    explain: `${en(word.en)} = ${esc(word.ar)}`
+  });
+}
+function lettersTask(word) {
+  return {
+    word: word.en,
+    draw(stage, finish) {
+      const letters = [...word.en.replace(/ /g, "")];
+      const tiles = shuffle(letters), picked = [];
+      stage.innerHTML = `<div class="card center"><span class="emoji">${word.emoji}</span><h2>${esc(word.ar)}</h2>
+        <p>رتّب الحروف</p></div><div class="tiles answer"></div>
+        <div class="tiles bank">${tiles.map(t => `<button class="tile">${esc(t)}</button>`).join("")}</div>
+        <button class="btn alt" id="clear">مسح</button>`;
+      const bank = [...stage.querySelectorAll(".bank .tile")], answer = stage.querySelector(".answer");
+      const clear = stage.querySelector("#clear");
+      const paint = () => {
+        answer.innerHTML = picked.map(i => `<span class="tile">${esc(tiles[i])}</span>`).join("");
+        bank.forEach((b, i) => b.disabled = picked.includes(i));
+      };
+      clear.onclick = () => { picked.length = 0; paint(); };
+      bank.forEach((b, i) => b.onclick = () => {
+        picked.push(i); paint();
+        if (picked.length === tiles.length) {
+          clear.disabled = true; speak(word.en);
+          finish(picked.map(x => tiles[x]).join("") === letters.join(""), en(word.en));
+        }
+      });
+    }
+  };
+}
+function drillTasks(u) {
+  const makers = [w => gapTask(w, u.words), w => truthTask(w, u.words),
+    w => w.en.replace(/ /g, "").length <= 10 ? lettersTask(w) : writeTask(w)];
+  return shuffle(u.words).slice(0, 12).map((w, i) => makers[i % makers.length](w));
+}
+
+/* القراءة بالصوت: يقارن ما سمعه المتصفح بنص السطر */
+function speakStory(u) {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const lines = u.story.lines;
+  const scores = [];
+  let i = 0, rec = null;
+  const stop = () => { if (rec) { rec.onresult = rec.onerror = rec.onend = null; rec.abort(); rec = null; } };
+  const leave = () => { stop(); unit(u); };
+  function line() {
+    stop();
+    const [text, arabic] = lines[i];
+    header("اقرأ بصوتك", leave);
+    screen(`<div class="bar"><i style="width:${i / lines.length * 100}%"></i></div>
+      <div class="card center"><h2 class="en" dir="ltr">${esc(text)}</h2><p class="muted">${esc(arabic)}</p>${speakButtons(text)}</div>
+      <button class="btn" id="mic">🎙️ اضغط ثم اقرأ</button><div id="result"></div>
+      <button class="btn alt" id="skip">${i === lines.length - 1 ? "إنهاء" : "السطر التالي"}</button>`);
+    const mic = $("#mic"), result = $("#result");
+    $("#skip").onclick = () => { stop(); (++i < lines.length) ? line() : end(); };
+    if (!Recognition) {
+      mic.disabled = true;
+      result.innerHTML = `<div class="feedback bad">متصفحك لا يدعم التعرف على الصوت. جرّب Google Chrome.</div>`;
+      return;
+    }
+    mic.onclick = () => {
+      stop(); speechSynthesis && speechSynthesis.cancel();
+      rec = new Recognition();
+      rec.lang = "en-US"; rec.interimResults = false; rec.maxAlternatives = 1;
+      mic.disabled = true; mic.textContent = "👂 أستمع إليك...";
+      rec.onresult = e => {
+        const heard = e.results[0][0].transcript;
+        const target = tokens(text), hit = matched(target, tokens(heard));
+        const pct = Math.round(hit.filter(Boolean).length / target.length * 100);
+        scores[i] = Math.max(scores[i] || 0, pct);
+        result.innerHTML = `<div class="feedback ${pct >= 70 ? "good" : "bad"}"><b>وضوح قراءتك التقريبي: ${pct}%</b>
+          <p>${marked(target, hit)}</p><p class="muted">سمعت: ${en(heard)}</p></div>`;
+      };
+      rec.onerror = e => {
+        const msg = e.error === "not-allowed" ? "اسمح للموقع باستعمال الميكروفون."
+          : e.error === "network" ? "التعرف على الصوت يحتاج إلى الإنترنت." : "لم أسمعك جيدًا، حاول مرة أخرى.";
+        result.innerHTML = `<div class="feedback bad">${msg}</div>`;
+      };
+      rec.onend = () => { mic.disabled = false; mic.textContent = "🎙️ أعد القراءة"; };
+      try { rec.start(); } catch (e) { mic.disabled = false; }
+    };
+  }
+  function end() {
+    const read = scores.filter(x => x !== undefined);
+    const good = read.filter(x => x >= 70).length;
+    if (good >= Math.ceil(lines.length * 0.6)) { complete(u, "speak")(); touchStreak(); save(); }
+    header("اقرأ بصوتك", leave);
+    screen(`<div class="card center"><span class="emoji">🎙️</span><h2>انتهت القصة</h2>
+      <p>قرأت ${good} من ${lines.length} أسطر بوضوح.</p><button class="btn" id="ok">متابعة</button></div>`);
+    $("#ok").onclick = leave;
+  }
+  line();
+}
+
+/* ========== 9. التشغيل ========== */
 home();
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
